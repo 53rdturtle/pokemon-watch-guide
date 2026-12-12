@@ -326,6 +326,7 @@
         html.push(`<div class="tl-item"><div class="tl${seg}">${newMonth ? `<span class="mo">${m}月</span>` : ""}<i class="dot ${dotCls}"></i></div>${rowHtml(r)}</div>`);
       });
       document.getElementById("list").innerHTML = html.join("");
+      requestAnimationFrame(() => saveAnchor()); // the old anchor element is gone; re-pick it in the new DOM
       function rowHtml(r) {
         const isEp = r.type === "episode", w = isWatched(r.i), fav = favs.has(keyOf(r));
         const star = r.star
@@ -466,6 +467,48 @@
     // Opening the page lands on the next episode to watch (once there's progress to pick up from).
     history.scrollRestoration = "manual";
     if (progress >= 0) jumpNext("instant");
+
+    // Rotating the phone reflows every row (different widths, the 700px layout switch), so the same
+    // scrollY lands somewhere else. Remember which list item sits at the top of the screen (and how far
+    // into it) and put it back there whenever the width changes. Height-only resizes (the address bar
+    // showing/hiding) are left alone.
+    const list = document.getElementById("list"), head = document.querySelector("header");
+    let anchor = null, lastW = innerWidth, holdUntil = 0;
+    const topY = () => Math.max(0, head.getBoundingClientRect().bottom);
+    function saveAnchor() {
+      const kids = list.children, y = topY();
+      if (!kids.length) return void (anchor = null);
+      let lo = 0, hi = kids.length - 1; // first item whose bottom is below the top edge
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (kids[mid].getBoundingClientRect().bottom <= y) lo = mid + 1; else hi = mid; }
+      const r = kids[lo].getBoundingClientRect();
+      anchor = { el: kids[lo], frac: r.height ? (y - r.top) / r.height : 0, atTop: scrollY <= 0 };
+    }
+    function restoreAnchor() {
+      if (!anchor || !anchor.el.isConnected) return;
+      if (anchor.atTop) return scrollTo(0, 0);
+      const r = anchor.el.getBoundingClientRect();
+      scrollBy(0, r.top + anchor.frac * r.height - topY());
+    }
+    let scrollQueued = false;
+    addEventListener("scroll", () => {
+      if (scrollQueued) return;
+      scrollQueued = true;
+      requestAnimationFrame(() => {
+        scrollQueued = false;
+        // Scroll events fired by the rotation itself (the browser clamping scrollY) must not overwrite the anchor.
+        if (innerWidth === lastW && Date.now() > holdUntil) saveAnchor();
+      });
+    }, { passive: true });
+    addEventListener("resize", () => {
+      if (innerWidth === lastW) return;
+      lastW = innerWidth;
+      holdUntil = Date.now() + 500;
+      restoreAnchor();
+      // iOS settles the new viewport over a few frames; repeat once it has.
+      requestAnimationFrame(restoreAnchor);
+      setTimeout(restoreAnchor, 300);
+    });
+    saveAnchor();
   }
 
   // Home-screen web apps on iOS keep serving the HTML they first loaded (and resume without reloading),
